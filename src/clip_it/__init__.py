@@ -90,7 +90,7 @@ def _cmd_render(args: argparse.Namespace) -> int:
         return 2
     out_dir = Path(args.clips) / folder.name
     common = dict(center=args.center, captions=not args.no_captions, campaign=args.campaign,
-                  campaigns_root=Path(args.campaigns), cuts=args.cut)
+                  campaigns_root=Path(args.campaigns), cuts=args.cut, wide=args.wide)
     try:
         if manual:
             title = args.title or ""
@@ -129,7 +129,7 @@ def main() -> None:
 
     dl = sub.add_parser("download", help="download a video and its word-timed captions")
     dl.add_argument("url", nargs="?", help="video URL")
-    dl.add_argument("--channel", help="channel handle or URL, e.g. @TJRTrades")
+    dl.add_argument("--channel", help="channel handle or URL, e.g. @handle")
     dl.add_argument("--nth", type=int, default=1, help="with --channel: 1 = latest, 2 = second latest (default 1)")
     dl.add_argument("--out", default="videos", help="output root folder (default: videos)")
     dl.add_argument("--lang", default="en", help="caption language (default: en)")
@@ -163,6 +163,9 @@ def main() -> None:
     rd.add_argument("--title", help="manual clip: title, used for the file name and post caption")
     rd.add_argument("--cut", type=_parse_cut, action="append", default=[], metavar="START-END",
                     help="remove this stretch from the clip, in source seconds (repeatable)")
+    rd.add_argument("--wide", type=_parse_cut, action="append", default=[], metavar="START-END",
+                    help="show the whole frame over a blurred background for this stretch, in source seconds "
+                         "(repeatable); for on-screen text or wide shots the vertical crop would chop")
     rd.add_argument("--center", type=float, default=0.5,
                     help="horizontal position of the subject, 0 = left edge, 1 = right edge (default 0.5)")
     rd.add_argument("--no-captions", action="store_true", help="render without burned-in captions")
