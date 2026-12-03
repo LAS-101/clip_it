@@ -38,7 +38,7 @@ giving a campaign link. Do this before anything else:
 4. Report the rules that constrain clips and the open questions, then continue
    with the pipeline.
 
-Use a short lowercase name for the campaign folder, e.g. `tjr-50k`.
+Use a short lowercase name for the campaign folder, e.g. `creator-50k`. `campaigns/_template/` holds blank `rules.md` and `rules.json` to start from.
 
 ## Campaign rules
 
@@ -62,7 +62,10 @@ and the render step (format, captions, watermark, hashtags).
 
 - `uv run clip-it render <id>`: `--pick N` (repeatable) or `--all` renders
   from `picks.json`; `--start S --end E --title "..."` renders a manual range.
-  `--cut A-B` removes a stretch (source seconds, repeatable). `--center` is
+  `--cut A-B` removes a stretch (source seconds, repeatable). `--wide A-B`
+  shows the whole frame over a blurred background for a stretch (source
+  seconds, repeatable); use it where the vertical crop would chop on-screen
+  text or a wide shot. `--center` is
   where the subject sits horizontally, 0 to 1, default 0.5; look at a frame of
   the source before choosing it. `--campaign` applies that campaign's format
   and builds the post caption with its required hashtags and mentions.
