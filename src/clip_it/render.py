@@ -16,6 +16,9 @@ CHARS_PER_GROUP = 15
 MAX_WORD_SECONDS = 0.9
 HIGHLIGHT = "&H00FFFF&"  # yellow, in ASS blue-green-red order
 WHITE = "&HFFFFFF&"
+TARGET_LUFS = -14.0  # loudness the platforms normalise to
+PEAK_LIMIT_DB = -1.5
+MAX_GAIN_DB = 20.0
 
 
 def keep_segments(start: float, end: float, cuts: list[tuple[float, float]]) -> list[tuple[float, float]]:
@@ -47,13 +50,22 @@ def _ass_time(t: float) -> str:
     return f"{int(hours)}:{int(minutes):02d}:{seconds:05.2f}"
 
 
+def caption_text(raw: str) -> str:
+    """A caption word as it is shown: speaker markers and sound notes removed, bleeps masked."""
+    text = raw.replace(">>", " ")  # YouTube marks a change of speaker with >>
+    text = re.sub(r"\[\s*_+\s*\]", "F***", text)  # and writes bleeped words as [ __ ]
+    text = re.sub(r"\[[^\]]*\]", " ", text)  # [music], [laughter] and other sound notes
+    return " ".join(text.split())
+
+
 def build_captions(words: list[tuple[float, str]], segments: list[tuple[float, float]], size: tuple[int, int]) -> str:
     """ASS subtitles: three-word groups, the spoken word highlighted, on the output timeline."""
     width, height = size
     events = []
     offset = 0.0
+    spoken = [(t, text) for t, w in words if (text := caption_text(w))]
     for a, b in segments:
-        inside = [(t, w) for t, w in words if a - 0.05 <= t < b - 0.05]
+        inside = [(t, w) for t, w in spoken if a - 0.05 <= t < b - 0.05]
         timed = []
         for i, (t, w) in enumerate(inside):
             following = inside[i + 1][0] if i + 1 < len(inside) else b
@@ -61,8 +73,7 @@ def build_captions(words: list[tuple[float, str]], segments: list[tuple[float, f
         offset += b - a
 
         groups, group = [], []
-        for word_start, word_end, raw in timed:
-            text = re.sub(r"\[[^\]]*\]", "F***", raw)  # YouTube writes bleeped words as [ __ ]
+        for word_start, word_end, text in timed:
             ends_phrase = text[-1:] in ".,?!"
             group.append((word_start, word_end, text.rstrip(".,!").upper()))
             if ends_phrase or len(group) == WORDS_PER_GROUP or sum(len(g[2]) for g in group) >= CHARS_PER_GROUP:
@@ -119,6 +130,57 @@ def _crop(source: dict, size: tuple[int, int], center: float) -> str:
     return f"crop={cw}:{ch}:0:{(sh - ch) // 2}"
 
 
+def output_ranges(ranges: list[tuple[float, float]], segments: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    """Source-time ranges as times in the rendered clip, which has the cuts removed."""
+    out = []
+    offset = 0.0
+    for a, b in segments:
+        for range_a, range_b in ranges:
+            lo, hi = max(a, range_a), min(b, range_b)
+            if hi > lo:
+                out.append((lo - a + offset, hi - a + offset))
+        offset += b - a
+    return sorted(out)
+
+
+def _framing(source: dict, size: tuple[int, int], center: float, wide: list[tuple[float, float]]) -> list[str]:
+    """Filter graph steps from [v] to [framed]: the vertical crop, with the whole frame shown during `wide`."""
+    crop = f"{_crop(source, size, center)},scale={size[0]}:{size[1]}:flags=lanczos"
+    if not wide:
+        return [f"[v]{crop}[framed]"]
+    width, height = size
+    shown = "+".join(f"between(t,{a:.3f},{b:.3f})" for a, b in wide)
+    return [
+        "[v]split=3[v_crop][v_back][v_whole]",
+        f"[v_crop]{crop}[cropped]",
+        # the whole frame at full width, over a blurred copy of itself that fills the rest
+        f"[v_back]scale={width}:{height}:force_original_aspect_ratio=increase,crop={width}:{height},"
+        "gblur=sigma=40,eq=brightness=-0.12[back]",
+        f"[v_whole]scale={width}:-2:flags=lanczos[whole]",
+        "[back][whole]overlay=(W-w)/2:(H-h)/2[fitted]",
+        f"[cropped][fitted]overlay=enable='{shown}'[framed]",
+    ]
+
+
+def _loudness_gain(inputs: list[str], audio_graph: list[str]) -> float:
+    """Decibels to add so the cut audio plays at TARGET_LUFS, measured in a pass that writes nothing.
+
+    The gain is one fixed number for the whole clip. A normaliser that adapts as it goes (ffmpeg's
+    one-pass loudnorm) turns the volume up and down during the first seconds and in every pause,
+    which lifts the room sound between words and is heard as an echo.
+    """
+    command = [
+        ffmpeg_exe(), "-hide_banner", "-nostats", "-v", "info", *inputs,
+        "-filter_complex", ";".join([*audio_graph, "[a]loudnorm=print_format=json[measured]"]),
+        "-map", "[measured]", "-f", "null", "-",
+    ]  # fmt: skip
+    result = subprocess.run(command, capture_output=True, text=True)
+    found = re.search(r'"input_i"\s*:\s*"(-?\d+(?:\.\d+)?)"', result.stderr)
+    if result.returncode != 0 or not found:  # silent audio reports "-inf"
+        return 0.0
+    return max(min(TARGET_LUFS - float(found[1]), MAX_GAIN_DB), -MAX_GAIN_DB)
+
+
 def slugify(text: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", text.lower()).strip("_")[:50] or "clip"
 
@@ -145,6 +207,7 @@ def render(
     captions: bool = True,
     campaign: str | None = None,
     campaigns_root: Path = Path("campaigns"),
+    wide: list[tuple[float, float]] | None = None,
 ) -> Path:
     video = folder / "video.mp4"
     source = probe(video)
@@ -157,7 +220,7 @@ def render(
 
     out_path.parent.mkdir(parents=True, exist_ok=True)
     ass_name = f".{out_path.stem}.ass"
-    video_filters = [_crop(source, size, center), f"scale={size[0]}:{size[1]}:flags=lanczos"]
+    video_filters = ["null"]
     if captions:
         (out_path.parent / ass_name).write_text(build_captions(load_words(folder), segments, size))
         font_dir = _font_dir(CAPTION_FONT)
@@ -165,19 +228,26 @@ def render(
 
     inputs: list[str] = []
     graph: list[str] = []
+    audio_graph: list[str] = []
     for i, (a, b) in enumerate(segments):
         length = b - a
         inputs += ["-ss", f"{a:.3f}", "-t", f"{length:.3f}", "-i", str(video.resolve())]
         fade_out = 0.15 if i == len(segments) - 1 else 0.03
         graph.append(f"[{i}:v]setpts=PTS-STARTPTS[v{i}]")
-        graph.append(
+        audio_graph.append(
             f"[{i}:a]asetpts=PTS-STARTPTS,afade=t=in:d=0.03,"
             f"afade=t=out:st={max(length - fade_out, 0):.3f}:d={fade_out}[a{i}]"
         )
-    pairs = "".join(f"[v{i}][a{i}]" for i in range(len(segments)))
-    graph.append(f"{pairs}concat=n={len(segments)}:v=1:a=1[v][a]")
-    graph.append(f"[v]{','.join(video_filters)}[vo]")
-    graph.append("[a]loudnorm=I=-14:TP=-1.5:LRA=11[ao]")
+    count = len(segments)
+    graph.append("".join(f"[v{i}]" for i in range(count)) + f"concat=n={count}:v=1:a=0[v]")
+    audio_graph.append("".join(f"[a{i}]" for i in range(count)) + f"concat=n={count}:v=0:a=1[a]")
+    graph += _framing(source, size, center, output_ranges(wide or [], segments))
+    graph.append(f"[framed]{','.join(video_filters)}[vo]")
+    gain = _loudness_gain(inputs, audio_graph)
+    peak = 10 ** (PEAK_LIMIT_DB / 20)
+    graph += audio_graph
+    # one fixed gain, then a limiter that only acts on the few peaks the gain pushes over the ceiling
+    graph.append(f"[a]volume={gain:.2f}dB,alimiter=limit={peak:.3f}:attack=5:release=50:level=0:latency=1[ao]")
 
     command = [
         ffmpeg_exe(), "-v", "error", "-y", *inputs,
@@ -203,6 +273,7 @@ def render(
         "start": start,
         "end": end,
         "cuts": [list(c) for c in (cuts or [])],
+        "wide": [list(w) for w in (wide or [])],
         "duration": round(duration, 2),
         "size": list(size),
         "captions": captions,

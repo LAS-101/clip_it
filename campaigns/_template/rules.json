@@ -1,0 +1,30 @@
+{
+  "campaign": "<CAMPAIGN NAME>",
+  "platforms": ["tiktok", "instagram", "youtube"],
+  "source_channels": [
+    "<CHANNEL OR LINK CLIPS MAY BE CUT FROM>"
+  ],
+  "min_seconds": null,
+  "max_seconds": null,
+  "aspect_ratio": null,
+  "resolution": null,
+  "captions_required": null,
+  "watermark": null,
+  "required_hashtags": ["<#HASHTAG>"],
+  "required_mentions": [],
+  "required_caption_text": null,
+  "banned_content": [
+    "<Content rule, quoted from the page, e.g. \"Submitted videos must feature <CREATOR>.\">"
+  ],
+  "audio_rules": null,
+  "posting_rules": [
+    "<Rule about the post itself: platforms, hashtags, submission deadline, min views, audience, account requirements>"
+  ],
+  "payout": "<$RATE/1K views, $MIN Min, $MAX Max per platform; when payouts start>",
+  "other_rules": [
+    "<Any rule that fits no other key, quoted closely>"
+  ],
+  "unknown": [
+    "<Open question that affects choosing or rendering a clip, e.g. \"No minimum or maximum clip length is stated.\">"
+  ]
+}
